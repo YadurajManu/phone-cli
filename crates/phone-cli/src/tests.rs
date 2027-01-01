@@ -1162,6 +1162,105 @@ fn mcp_jsonrpc_handles_initialize_list_ping_notifications_and_tool_calls() {
     assert_eq!(bad_json["error"]["code"], -32700);
 }
 
+#[test]
+fn mcp_rejects_invalid_snapshot_sequences_before_dispatch() {
+    let defaults = GlobalOptions::default();
+    let executor = |_: &GlobalOptions, _: &Command| -> Result<CommandOutput, CliError> {
+        panic!("invalid snapshot sequence reached the executor")
+    };
+    for name in ["phone_tap", "phone_type"] {
+        let mut cases = Vec::new();
+        for seq in [
+            Value::Null,
+            json!("1"),
+            json!(-1),
+            json!(1.5),
+            json!(true),
+            json!([]),
+            json!({}),
+            json!(1e20),
+        ] {
+            cases.push(json!({"ref": "e0", "seq": seq}));
+        }
+        cases.extend([
+            json!({"seq": 1}),
+            json!({"ref": 0, "seq": 1}),
+            json!({"desc": "Search", "seq": 1}),
+            json!({"ref": "s1:e0", "seq": 2}),
+        ]);
+        if name == "phone_tap" {
+            cases.push(json!({"x": 10, "y": 20, "seq": 1}));
+            cases.push(json!({"ref": "e0", "long": true, "seq": "1"}));
+        }
+        for mut args in cases {
+            if name == "phone_type" {
+                args["text"] = json!("fixture");
+                args["clear"] = json!(true);
+                args["submit"] = json!(true);
+            }
+            let request = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": args}
+            });
+            let reply = handle_jsonrpc_line(&request.to_string(), &defaults, &executor)
+                .expect("tools/call reply");
+            assert_eq!(reply["result"]["isError"], true, "{request}");
+            let error = &reply["result"]["structuredContent"];
+            assert_eq!(error["ok"], false, "{request}");
+            let expected = if args["ref"] == "s1:e0" {
+                "invalid_ref"
+            } else {
+                "bad_request"
+            };
+            assert_eq!(error["code"], expected, "{request}");
+        }
+    }
+}
+
+#[test]
+fn mcp_preserves_valid_snapshot_sequences_and_optional_refs() {
+    let defaults = GlobalOptions::default();
+    for name in ["phone_tap", "phone_type"] {
+        let schema = mcp_tool_definitions()
+            .into_iter()
+            .find(|def| def["name"] == name)
+            .expect("tool definition");
+        assert_eq!(schema["inputSchema"]["properties"]["seq"]["minimum"], 0);
+
+        for (reference, seq) in [
+            ("e0", None),
+            ("@e0", Some(0)),
+            ("s1:e0", None),
+            ("s1:e0", Some(1)),
+            ("e0", Some(u64::MAX)),
+        ] {
+            let mut args = json!({"ref": reference});
+            if let Some(seq) = seq {
+                args["seq"] = json!(seq);
+            }
+            if name == "phone_type" {
+                args["text"] = json!("fixture");
+            }
+            let (_, cmd) = parse_mcp_tool_call(name, &args, &defaults).expect("valid target");
+            let target = match cmd {
+                Command::Tap(spec) => spec.target,
+                Command::Type(spec) => spec.target.expect("targeted type"),
+                _ => panic!("unexpected command"),
+            };
+            assert_eq!(
+                target,
+                Target::Ref {
+                    r#ref: reference.to_string(),
+                    seq,
+                }
+            );
+        }
+    }
+    let (_, cmd) = parse_mcp_tool_call("phone_type", &json!({"text": "fixture"}), &defaults)
+        .expect("untargeted type");
+    assert!(matches!(cmd, Command::Type(TypeSpec { target: None, .. })));
+}
+
 /// Jetpack Compose and web rows are clickable `android.view.View` nodes whose text sits in a child.
 /// The last row of an edge-to-edge list has the size and place of a navigation bar.
 #[test]

@@ -5189,7 +5189,7 @@ fn parse_daemon(args: &[String]) -> Result<DaemonAction, CliError> {
     }
 }
 
-fn validate_ref_syntax(raw: &str, seq: Option<u64>) -> Result<(), CliError> {
+pub(crate) fn validate_ref_syntax(raw: &str, seq: Option<u64>) -> Result<(), CliError> {
     parse_snapshot_ref(raw, seq)
         .map_err(|err| CliError::bad_request("invalid_ref", err.to_string()))?;
     Ok(())

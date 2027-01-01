@@ -43,10 +43,10 @@ use url::Url;
 use crate::backend::png_dimensions;
 use crate::browser_bridge::{is_allowed_ws_origin, is_valid_loopback_host};
 use crate::cli::{
-    normalize_press_key_name, BrowserProtocol, CdpAction, Command, DevicesAction, Direction,
-    DoctorTarget, GlobalOptions, LongTapSpec, MapAction, MapInput, MapShowFormat, McpClient,
-    OutputFormat, SnapshotReadMode, SnapshotScreenshotSpec, SnapshotSomSpec, SwipeSpec, TapSpec,
-    TargetPlatform, TypeSpec, VERSION,
+    normalize_press_key_name, validate_ref_syntax, BrowserProtocol, CdpAction, Command,
+    DevicesAction, Direction, DoctorTarget, GlobalOptions, LongTapSpec, MapAction, MapInput,
+    MapShowFormat, McpClient, OutputFormat, SnapshotReadMode, SnapshotScreenshotSpec,
+    SnapshotSomSpec, SwipeSpec, TapSpec, TargetPlatform, TypeSpec, VERSION,
 };
 use crate::dispatch_command;
 use crate::lease::validate_wait_secs;
@@ -2108,21 +2108,41 @@ fn parse_mcp_tap_command(args: &Value) -> Result<Command, CliError> {
     }
 }
 
+fn parse_mcp_ref(args: &Value) -> Result<Option<Target>, CliError> {
+    // A malformed generation must never turn a guarded action into a bare ref.
+    let seq = args
+        .get("seq")
+        .map(|value| {
+            value.as_u64().ok_or_else(|| {
+                CliError::bad_request("bad_request", "seq must be a non-negative integer")
+            })
+        })
+        .transpose()?;
+    let Some(reference) = args.get("ref").and_then(Value::as_str) else {
+        if seq.is_some() {
+            return Err(CliError::bad_request(
+                "bad_request",
+                "seq requires a ref target",
+            ));
+        }
+        return Ok(None);
+    };
+    validate_ref_syntax(reference, seq)?;
+    Ok(Some(Target::Ref {
+        r#ref: reference.to_string(),
+        seq,
+    }))
+}
+
 fn parse_mcp_tap(args: &Value) -> Result<TapSpec, CliError> {
-    let seq = args.get("seq").and_then(Value::as_u64);
+    if let Some(target) = parse_mcp_ref(args)? {
+        return Ok(TapSpec { target });
+    }
     let index = args
         .get("index")
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok());
 
-    if let Some(r) = args.get("ref").and_then(Value::as_str) {
-        return Ok(TapSpec {
-            target: Target::Ref {
-                r#ref: r.to_string(),
-                seq,
-            },
-        });
-    }
     if let (Some(x), Some(y)) = (
         args.get("x").and_then(Value::as_i64),
         args.get("y").and_then(Value::as_i64),
@@ -2177,17 +2197,13 @@ fn parse_mcp_type(args: &Value) -> Result<TypeSpec, CliError> {
         .to_string();
     let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
     let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
-    let seq = args.get("seq").and_then(Value::as_u64);
     let index = args
         .get("index")
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok());
 
-    let target = if let Some(r) = args.get("ref").and_then(Value::as_str) {
-        Some(Target::Ref {
-            r#ref: r.to_string(),
-            seq,
-        })
+    let target = if let Some(target) = parse_mcp_ref(args)? {
+        Some(target)
     } else if let Some(sel_text) = args.get("targetText").and_then(Value::as_str) {
         let mut sel = Selector::text(sel_text);
         if let Some(i) = index {
@@ -2568,7 +2584,7 @@ pub fn mcp_tool_definitions_with_options(
                 "type": "object",
                 "properties": {
                     "ref": { "type": "string" },
-                    "seq": { "type": "integer" },
+                    "seq": { "type": "integer", "minimum": 0, "description": "Snapshot generation for ref. Use the seq returned with that ref." },
                     "x": { "type": "integer" },
                     "y": { "type": "integer" },
                     "text": { "type": "string" },
@@ -2596,7 +2612,7 @@ pub fn mcp_tool_definitions_with_options(
                 "properties": {
                     "text": { "type": "string" },
                     "ref": { "type": "string" },
-                    "seq": { "type": "integer" },
+                    "seq": { "type": "integer", "minimum": 0, "description": "Snapshot generation for ref. Use the seq returned with that ref." },
                     "targetText": { "type": "string" },
                     "desc": { "type": "string" },
                     "res": { "type": "string" },
